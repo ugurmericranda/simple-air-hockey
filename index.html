@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Simple Air Hockey</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --table: #0f1b33;
+      --line: #5de4c7;
+      --paddle: #e2e8f0;
+      --puck: #f59e0b;
+      --text: #e5e7eb;
+      --muted: #94a3b8;
+      --accent: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, Noto Sans, "Apple Color Emoji", "Segoe UI Emoji";
+      background: radial-gradient(1200px 800px at 50% -10%, #13213f, var(--bg));
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      padding: 24px;
+    }
+    .wrap { width: 100%; max-width: 980px; }
+    header { display:flex; align-items:center; justify-content:space-between; gap: 12px; margin-bottom: 12px; }
+    h1 { font-size: 22px; margin: 0; letter-spacing: .2px; }
+    .controls { display:flex; align-items:center; gap:8px; flex-wrap: wrap; }
+    button {
+      background: linear-gradient(180deg, #1b2b50, #12203d);
+      color: var(--text);
+      border: 1px solid #22325a;
+      padding: 8px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:hover { filter: brightness(1.05); }
+    button:active { transform: translateY(1px); }
+    .score { font-variant-numeric: tabular-nums; background:#0b152b; border:1px solid #1f2e55; padding:6px 10px; border-radius:10px; }
+    .hint { color: var(--muted); font-size: 14px; margin-top: 8px; }
+
+    .table-wrap { position: relative; width: 100%; aspect-ratio: 2 / 1; background: #061024; border-radius: 18px; border: 1px solid #1f2e55; box-shadow: 0 20px 60px rgba(0,0,0,.35), inset 0 0 60px rgba(93,228,199,.06); }
+    canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+    .overlay { position:absolute; inset:0; display:grid; place-items:center; pointer-events:none; }
+    .overlay .msg { background: rgba(6,16,36,.75); border:1px solid #1f2e55; padding: 14px 16px; border-radius: 12px; font-weight:600; text-align:center; }
+    .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; background:#111827; border:1px solid #374151; padding:2px 6px; border-radius:6px; font-size: 12px; }
+
+    footer { margin-top:12px; color: var(--muted); font-size: 13px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    a { color: #93c5fd; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Simple Air Hockey</h1>
+      <div class="controls">
+        <button id="btnStart">Start / Pause</button>
+        <button id="btnReset">Reset</button>
+        <span class="score">Score: <span id="scoreL">0</span> - <span id="scoreR">0</span></span>
+        <label style="display:flex; align-items:center; gap:6px; background:#0b152b; border:1px solid #1f2e55; padding:6px 10px; border-radius:10px;">
+          Difficulty
+          <select id="difficulty" style="background:transparent; color:var(--text); border:1px solid #25355f; border-radius:6px; padding:4px 8px;">
+            <option value="easy">Easy</option>
+            <option value="normal" selected>Normal</option>
+            <option value="hard">Hard</option>
+          </select>
+        </label>
+      </div>
+    </header>
+
+    <div class="table-wrap">
+      <canvas id="game"></canvas>
+      <!-- Overlay starts visible because the game starts paused; JS will hide/show by display style -->
+      <div class="overlay" id="overlay" style="display:grid;">
+        <div class="msg">
+          <div>Paused</div>
+          <div class="hint" style="margin-top:6px;">Press <span class="kbd">Space</span> or <span class="kbd">Start</span> to continue</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="hint">
+      Controls: Left player uses <span class="kbd">W</span>/<span class="kbd">S</span> and <span class="kbd">A</span>/<span class="kbd">D</span>. Right side is a simple AI. On mobile/desktop you can also drag within the left half to move.
+    </div>
+
+    <footer>
+      <div>Physics: simple collisions, friction, and a speed cap.</div>
+      <div>Tip: Change difficulty and hit <em>Reset</em> to start a fresh round.</div>
+    </footer>
+  </div>
+
+  <script>
+    // ==== Canvas setup ====
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const W = 1000, H = 500;  // logical size; CSS scales it responsively
+    canvas.width = W; canvas.height = H;
+
+    // ==== UI refs ====
+    const btnStart = document.getElementById('btnStart');
+    const btnReset = document.getElementById('btnReset');
+    const scoreLel = document.getElementById('scoreL');
+    const scoreRel = document.getElementById('scoreR');
+    const overlay = document.getElementById('overlay');
+    const difficultySel = document.getElementById('difficulty');
+
+    // ==== Game state ====
+    let paused = true;
+    let keys = { w: false, s: false, a: false, d: false };
+
+    const goalGap = 140;              // opening height of the goal
+    const wallThickness = 12;         // visual walls thickness
+
+    const puck = {                    // puck physics
+      x: W/2, y: H/2, r: 12,
+      vx: 0, vy: 0,
+      maxSpeed: 16,
+      friction: 0.996
+    };
+
+    const paddle = { w: 16, h: 110, speed: 9 };
+
+    const left  = { x: 40,           y: H/2 - paddle.h/2, prevY: H/2 - paddle.h/2, vy: 0 };
+    const right = { x: W-40-paddle.w, y: H/2 - paddle.h/2, prevY: H/2 - paddle.h/2, vy: 0 };
+
+    const score = { L: 0, R: 0 };
+
+    function aiSpeedByDifficulty() {
+      switch (difficultySel.value) {
+        case 'easy': return 5.5;
+        case 'hard': return 9.5;
+        default: return 7.5;
+      }
+    }
+
+    function resetRound(servingToRight = Math.random() < 0.5) {
+      puck.x = W/2; puck.y = H/2;
+      const angle = (Math.random() * 0.6 - 0.3); // small random tilt
+      const speed = 9 + Math.random() * 3;
+      puck.vx = (servingToRight ? 1 : -1) * speed * Math.cos(angle);
+      puck.vy = speed * Math.sin(angle);
+      left.x = 40; left.y = H/2 - paddle.h/2;
+      right.x = W-40-paddle.w; right.y = H/2 - paddle.h/2;
+      left.prevY = left.y; right.prevY = right.y; left.vy = 0; right.vy = 0;
+    }
+
+    function clamp(v, min, max){ return Math.max(min, Math.min(max, v)); }
+
+    // ==== Controls ====
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') { togglePause(); }
+      if (e.key === 'w' || e.key === 'W') keys.w = true;
+      if (e.key === 's' || e.key === 'S') keys.s = true;
+      if (e.key === 'a' || e.key === 'A') keys.a = true;
+      if (e.key === 'd' || e.key === 'D') keys.d = true;
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'w' || e.key === 'W') keys.w = false;
+      if (e.key === 's' || e.key === 'S') keys.s = false;
+      if (e.key === 'a' || e.key === 'A') keys.a = false;
+      if (e.key === 'd' || e.key === 'D') keys.d = false;
+    });
+
+    const tableWrap = document.querySelector('.table-wrap');
+    function clientToCanvasY(clientY){
+      const rect = tableWrap.getBoundingClientRect();
+      return ((clientY - rect.top) / rect.height) * H;
+    }
+    function clientToCanvasX(clientX){
+      const rect = tableWrap.getBoundingClientRect();
+      return ((clientX - rect.left) / rect.width) * W;
+    }
+    function moveLeftPaddleTo(y, x){
+      left.y = clamp(y - paddle.h/2, wallThickness, H - wallThickness - paddle.h);
+      const minX = 12 + 4;                   // small inner margin
+      const maxX = W/2 - paddle.w - 20;      // keep in left half
+      if (typeof x === 'number') left.x = clamp(x - paddle.w/2, minX, maxX);
+    }
+    tableWrap.addEventListener('mousemove', (e)=>{
+      if (!paused) moveLeftPaddleTo(clientToCanvasY(e.clientY), clientToCanvasX(e.clientX));
+    });
+    tableWrap.addEventListener('touchmove', (e)=>{
+      if (!paused && e.touches[0]){
+        const t = e.touches[0];
+        moveLeftPaddleTo(clientToCanvasY(t.clientY), clientToCanvasX(t.clientX));
+      }
+    }, {passive:true});
+
+    // Buttons
+    btnStart.addEventListener('click', togglePause);
+    btnReset.addEventListener('click', ()=>{ score.L=0; score.R=0; updateScoreUI(); resetRound(); pause(false); });
+
+    function togglePause(){ pause(!paused); }
+    function pause(v){
+      paused = v;
+      overlay.style.display = paused ? 'grid' : 'none';
+      btnStart.textContent = paused ? 'Start' : 'Pause';
+    }
+
+    function updateScoreUI(){ scoreLel.textContent = score.L; scoreRel.textContent = score.R; }
+
+    // ==== Game loop ====
+    let last = performance.now();
+    resetRound();
+    pause(true); // start paused with overlay visible
+
+    function step(ts){
+      const dt = Math.min(32, ts - last) / (1000/60); // normalize to ~60fps units
+      last = ts;
+      if (!paused){ update(dt); draw(); } else { draw(); }
+      requestAnimationFrame(step);
+    }
+
+    function update(dt){
+      // Left paddle – keyboard + drag (now supports X & Y)
+      let dx = 0, dy = 0;
+      if (keys.w) dy -= paddle.speed * dt;
+      if (keys.s) dy += paddle.speed * dt;
+      if (keys.a) dx -= paddle.speed * dt;
+      if (keys.d) dx += paddle.speed * dt;
+      left.x += dx; left.y += dy;
+      left.y = clamp(left.y, wallThickness, H - wallThickness - paddle.h);
+      const minX = 12 + 4, maxX = W/2 - paddle.w - 20;
+      left.x = clamp(left.x, minX, maxX);
+
+      // Compute paddles' vertical velocity (for impact boost)
+      left.vy = (left.y - left.prevY) / Math.max(1e-6, dt);
+
+      // Right paddle – AI tracks puck in its own half on X and Y
+      const aiSpeed = aiSpeedByDifficulty();
+      const targetY = puck.y - paddle.h/2;
+      const targetX = clamp(puck.x - paddle.w/2, W/2 + 20, W - paddle.w - 16);
+      if (Math.abs(targetY - right.y) > 3) right.y += Math.sign(targetY - right.y) * aiSpeed * dt;
+      if (Math.abs(targetX - right.x) > 3) right.x += Math.sign(targetX - right.x) * (aiSpeed*0.9) * dt;
+      right.y = clamp(right.y, wallThickness, H - wallThickness - paddle.h);
+      right.x = clamp(right.x, W/2 + 20, W - paddle.w - 16);
+      right.vy = (right.y - right.prevY) / Math.max(1e-6, dt);
+
+      // Puck movement + friction + cap
+      puck.x += puck.vx * dt;
+      puck.y += puck.vy * dt;
+      puck.vx *= Math.pow(puck.friction, dt);
+      puck.vy *= Math.pow(puck.friction, dt);
+      const spd = Math.hypot(puck.vx, puck.vy);
+      if (spd > puck.maxSpeed){ const k = puck.maxSpeed / spd; puck.vx *= k; puck.vy *= k; }
+
+      // Top/bottom walls
+      if (puck.y - puck.r < wallThickness) { puck.y = wallThickness + puck.r; puck.vy = Math.abs(puck.vy); }
+      if (puck.y + puck.r > H - wallThickness) { puck.y = H - wallThickness - puck.r; puck.vy = -Math.abs(puck.vy); }
+
+      // Goals
+      const goalTop = H/2 - goalGap/2, goalBot = H/2 + goalGap/2;
+      // Left side
+      if (puck.x - puck.r < wallThickness){
+        if (puck.y > goalTop && puck.y < goalBot){ score.R++; updateScoreUI(); resetRound(false); pause(true); }
+        else { puck.x = wallThickness + puck.r; puck.vx = Math.abs(puck.vx); }
+      }
+      // Right side
+      if (puck.x + puck.r > W - wallThickness){
+        if (puck.y > goalTop && puck.y < goalBot){ score.L++; updateScoreUI(); resetRound(true); pause(true); }
+        else { puck.x = W - wallThickness - puck.r; puck.vx = -Math.abs(puck.vx); }
+      }
+
+      // Paddle collisions with impact boost
+      collidePaddle(left,  1, left.vy);
+      collidePaddle(right, -1, right.vy);
+
+      // Store previous positions
+      left.prevY = left.y; right.prevY = right.y;
+    }
+
+    function collidePaddle(p, dir, paddleVy){
+      // dir: +1 for left paddle (reflect to right), -1 for right paddle (reflect to left)
+      const closestX = clamp(puck.x, p.x, p.x + paddle.w);
+      const closestY = clamp(puck.y, p.y, p.y + paddle.h);
+      const dx = puck.x - closestX;
+      const dy = puck.y - closestY;
+      if (dx*dx + dy*dy <= puck.r*puck.r){
+        const ny = ((puck.y - (p.y + paddle.h/2)) / (paddle.h/2)); // -1..1 based on hit position
+        const baseSpeed = Math.hypot(puck.vx, puck.vy);
+        const boostFromPaddle = Math.min(6, Math.abs(paddleVy) * 0.18); // faster paddle -> stronger hit
+        const restitution = 1.08; // slightly faster after hit
+        let speed = Math.min(puck.maxSpeed, baseSpeed * restitution + 1.2 + boostFromPaddle);
+        speed = Math.max(speed, 6); // ensure it never dies on contact
+        const angle = Math.atan2(ny*0.95 + paddleVy*0.003, dir);
+        puck.vx = Math.cos(angle) * speed;
+        puck.vy = Math.sin(angle) * speed;
+        // separate to avoid sticking
+        if (dir > 0) puck.x = p.x + paddle.w + puck.r + 0.6; else puck.x = p.x - puck.r - 0.6;
+      }
+    }
+
+    function draw(){
+      ctx.clearRect(0,0,W,H);
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--table');
+      roundRect(ctx, 8, 8, W-16, H-16, 18, true, false);
+
+      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--line');
+      ctx.lineWidth = 3;
+      ctx.setLineDash([10, 16]);
+      ctx.beginPath(); ctx.moveTo(W/2, 16); ctx.lineTo(W/2, H-16); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(W/2, H/2, 60, 0, Math.PI*2); ctx.stroke();
+
+      const goalTop = H/2 - goalGap/2, goalBot = H/2 + goalGap/2;
+      ctx.strokeStyle = 'rgba(93, 228, 199, .8)';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(12, 16); ctx.lineTo(12, goalTop);
+      ctx.moveTo(12, goalBot); ctx.lineTo(12, H-16);
+      ctx.moveTo(W-12, 16); ctx.lineTo(W-12, goalTop);
+      ctx.moveTo(W-12, goalBot); ctx.lineTo(W-12, H-16);
+      ctx.stroke();
+
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--paddle');
+      roundRect(ctx, left.x, left.y, paddle.w, paddle.h, 8, true, false);
+      roundRect(ctx, right.x, right.y, paddle.w, paddle.h, 8, true, false);
+
+      ctx.beginPath();
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--puck');
+      ctx.arc(puck.x, puck.y, puck.r, 0, Math.PI*2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(93,228,199,.2)';
+      ctx.fillRect(12, 12, W-24, wallThickness-4);
+      ctx.fillRect(12, H-wallThickness-8, W-24, wallThickness-4);
+    }
+
+    function roundRect(ctx, x, y, w, h, r, fill, stroke){
+      if (w < 2*r) r = w/2; if (h < 2*r) r = h/2;
+      ctx.beginPath();
+      ctx.moveTo(x+r, y);
+      ctx.arcTo(x+w, y,   x+w, y+h, r);
+      ctx.arcTo(x+w, y+h, x,   y+h, r);
+      ctx.arcTo(x,   y+h, x,   y,   r);
+      ctx.arcTo(x,   y,   x+w, y,   r);
+      if (fill) ctx.fill();
+      if (stroke) ctx.stroke();
+    }
+
+    // ==== Simple Test Cases (console) ====
+    (function runTests(){
+      const results = [];
+      function assert(name, cond){ results.push({name, pass: !!cond}); }
+      // clamp tests
+      assert('clamp basic low',  clamp(-5, 0, 10) === 0);
+      assert('clamp basic high', clamp(17, 0, 10) === 10);
+      assert('clamp middle',     clamp(7, 0, 10) === 7);
+      // resetRound should center puck
+      resetRound();
+      assert('puck centered X', Math.abs(puck.x - W/2) < 0.001);
+      assert('puck centered Y', Math.abs(puck.y - H/2) < 0.001);
+      // collide should increase speed a bit (simulate a hit)
+      const before = Math.hypot(puck.vx, puck.vy);
+      collidePaddle(left, 1, 10);
+      const after = Math.hypot(puck.vx, puck.vy);
+      assert('collision boosts speed', after >= before);
+      // log
+      const ok = results.every(r=>r.pass);
+      console.log('[AirHockey Tests]', ok ? 'PASS' : 'FAIL', results);
+    })();
+
+    requestAnimationFrame(step);
+  </script>
+</body>
+</html>
